@@ -1,0 +1,1415 @@
+openapi: 3.1.0
+info:
+  title: Fabric Event Streams Schema
+  version: 1.0.0
+  license:
+    name: MIT
+    identifier: MIT
+components:
+  schemas:
+    StreamsSpec:
+      type: object
+      required:
+        - applicationId
+        - streams
+        - settings
+      properties:
+        applicationId:
+          type: string
+          description: The registered service name, as it appears in your service registry
+        serviceAccountName:
+          type: string
+          description: Name of the Kubernetes ServiceAccount to assign to the pod. Use for IRSA.
+        advancedTuning:
+          $ref: '#/components/schemas/AdvancedTuning'
+        streams:
+          type: array
+          items:
+            $ref: '#/components/schemas/StreamSpec'
+        settings:
+          type: object
+          additionalProperties:
+            type: string
+
+    StreamSpec:
+      type: object
+      required:
+        - source
+        - sink
+      properties:
+        source:
+          oneOf:
+            - $ref: '#/components/schemas/PostgresLogicalReplication'
+            - $ref: '#/components/schemas/DynamoDbStreamsSubscription'
+            - $ref: '#/components/schemas/NakadiStreamsSubscription'
+          discriminator:
+            propertyName: type
+        flow:
+          oneOf:
+            - $ref: '#/components/schemas/PostgresWalToKafkaEvent'
+            - $ref: '#/components/schemas/PostgresWalToGenericNakadiEvent'
+            - $ref: '#/components/schemas/PostgresWalToNakadiCdcDataEvent'
+            - $ref: '#/components/schemas/PostgresWalToRedisKvEvent'
+            - $ref: '#/components/schemas/DynamoDbStreamToGenericNakadiEvent'
+            - $ref: '#/components/schemas/AwsLambdaConversion'
+            - $ref: '#/components/schemas/JqConversion'
+            - $ref: '#/components/schemas/SqlConversion'
+          discriminator:
+            propertyName: type
+        sink:
+          oneOf:
+            - $ref: '#/components/schemas/NonDynamicSink'
+            - $ref: '#/components/schemas/Dynamic'
+          discriminator:
+            propertyName: type
+        recovery:
+          oneOf:
+            - $ref: '#/components/schemas/None'
+            - $ref: '#/components/schemas/Ignore'
+            - $ref: '#/components/schemas/DeadLetter'
+          discriminator:
+            propertyName: type
+        uniqueStreamId:
+          $ref: '#/components/schemas/UniqueStreamId'
+
+    UniqueStreamId:
+      type: string
+      description: |
+        A unique-per-namespace ID supplied by a human to use for the deployment name.
+        Used to help distinguish streams from each other in telemetry output.
+        Ignored if multiple streams share the same source specification
+      maxLength: 20
+
+    SourceBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/SourceType'
+
+    PostgresOperations:
+      type: array
+      default: [ "INSERT", "UPDATE" ]
+      items:
+        $ref: '#/components/schemas/PostgresOperation'
+
+    PostgresOperation:
+      type: string
+      x-extensible-enum:
+        - "INSERT"
+        - "UPDATE"
+        - "DELETE"
+
+    DynamoDbOperations:
+      type: array
+      default: [ "INSERT", "MODIFY" ]
+      items:
+        $ref: '#/components/schemas/DynamoDbOperation'
+
+    DynamoDbOperation:
+      type: string
+      x-extensible-enum:
+        - "INSERT"
+        - "MODIFY"
+        - "REMOVE"
+
+    NakadiOperations:
+      type: array
+      default: [ "C", "U" ]
+      items:
+        $ref: '#/components/schemas/NakadiOperation'
+
+    NakadiOperation:
+      type: string
+      x-extensible-enum:
+        - "C"
+        - "U"
+        - "D"
+        - "S"
+
+    SourceType:
+      type: string
+      x-extensible-enum:
+        - "PostgresLogicalReplication"
+        - "DynamoDbStreamsSubscription"
+        - "NakadiStreamsSubscription"
+
+    PostgresLogicalReplication:
+      description: >-
+        Configures a Postgres logical replication source. The publication is the source of truth for which
+        tables are streamed. It is managed on the database, not by FES. By default the stream receives every
+        table the publication publishes. Set `schema` to limit the stream to one schema, and `table` to limit
+        it to one table. Setting `table` without `schema` limits the stream to that table in `public`.
+      allOf:
+        - $ref: '#/components/schemas/SourceBase'
+        - type: object
+          required:
+            - jdbcConnection
+          properties:
+            jdbcConnection:
+              $ref: '#/components/schemas/PostgresConnection'
+            schema:
+              $ref: '#/components/schemas/DatabaseSchema'
+            table:
+              $ref: '#/components/schemas/Table'
+            idColumns:
+              $ref: '#/components/schemas/TableIdColumns'
+            filter:
+              $ref: '#/components/schemas/Filter'
+            operations:
+              $ref: '#/components/schemas/PostgresOperations'
+
+    DatabaseAuthenticationBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+
+    DatabaseAuthentication:
+      description: |
+        Supertype for database authentication methods.
+      oneOf:
+        - $ref: '#/components/schemas/DatabaseAuthenticationSecret'
+      discriminator:
+        propertyName: type
+
+    DatabaseAuthenticationSecret:
+      allOf:
+        - $ref: '#/components/schemas/DatabaseAuthenticationBase'
+        - type: object
+          required:
+            - name
+            - userKey
+            - passwordKey
+          properties:
+            name:
+              type: string
+              description: |
+                Name of the secret to extract the username and password from.
+            userKey:
+              type: string
+              description: |
+                The key in the secret which contains the username to be used for logical replication.
+            passwordKey:
+              type: string
+              description: |
+                The key in the secret which contains the password to be used for logical replication.
+
+    PostgresConnection:
+      type: object
+      description: Represents a jdbc connection to a replication slot.
+      required:
+        - slotName
+        - jdbcUrl
+        - databaseAuthentication
+        - pluginType
+      properties:
+        slotName:
+          type: string
+          description: The name of an existing replication slot to connect to.
+          example: my_slot
+        jdbcUrl:
+          type: string
+          description: JDBC url of the database to connect to.
+          example: jdbc:postgresql://host:port/database?sslmode=require
+        databaseAuthentication:
+          $ref: '#/components/schemas/DatabaseAuthenticationSecret'
+        pluginType:
+          type: string
+          description: |
+            Postgres WAL plugin, used by the replication slot. Only valid value now is pgoutput.
+          enum:
+            - pgoutput
+        publicationName:
+          type: string
+          description: |
+            The name of the Publication to subscribe to when using `pgoutput` plugin type.
+            https://www.postgresql.org/docs/14/logical-replication-publication.html
+            Create the publication on the database, tailored to your CDC needs. It is the source of truth
+            for which tables are streamed. FES does not create or change it unless you override
+            `publication.autocreate.mode`.
+            Defaults to the slotName if not specified.
+          example: my_fes_publication
+
+    DynamoDbStreamsSubscription:
+      description: Configures a DynamoDb data source, where a DynamoDb stream will provide the data.
+      allOf:
+        - $ref: '#/components/schemas/SourceBase'
+        - type: object
+          required:
+            - subscription
+          properties:
+            subscription:
+              $ref: '#/components/schemas/DynamoDbSubscription'
+            filter:
+              $ref: '#/components/schemas/Filter'
+            operations:
+              $ref: '#/components/schemas/DynamoDbOperations'
+            minReplicas:
+              $ref: '#/components/schemas/Replicas'
+            maxReplicas:
+              $ref: '#/components/schemas/Replicas'
+            hpaMetrics:
+              type: array
+              description: |
+                Optional metrics that drive horizontal autoscaling. Only used when maxReplicas is
+                set; if omitted while maxReplicas is set, autoscaling defaults to CPU utilization at 70%.
+              items:
+                $ref: '#/components/schemas/ScalingMetric'
+
+    Filter:
+      description: JsonPath can be used to filter entities from the event stream. For example, to only emit events if an entity had its status set to active after the change OR if its status was active before the change. See example
+      example: "[?(@.after.status=='active' || @.before.status=='active')]"
+      type: string
+      format: jsonpath
+
+    Replicas:
+      description: Replicas can be used to specify the number of replicas to use for the component to scale horizontally
+      example: "3"
+      type: integer
+
+    ScalingMetricBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/ScalingMetricType'
+
+    ScalingMetric:
+      description: |
+        A single metric used by the HorizontalPodAutoscaler to scale the connector deployment.
+        Use Resource for CPU/memory scaling, or External for a custom metric served by
+        kube-metrics-adapter (for example Nakadi, SQS, ZMON, or Prometheus).
+      oneOf:
+        - $ref: '#/components/schemas/ResourceScalingMetric'
+        - $ref: '#/components/schemas/ExternalScalingMetric'
+      discriminator:
+        propertyName: type
+        mapping:
+          Resource: '#/components/schemas/ResourceScalingMetric'
+          External: '#/components/schemas/ExternalScalingMetric'
+
+    ScalingMetricType:
+      type: string
+      description: The kind of metric used to drive horizontal autoscaling
+      x-extensible-enum:
+        - "Resource"
+        - "External"
+
+    ResourceScalingMetric:
+      description: |
+        Scale on a Kubernetes resource metric (CPU or memory) of the connector pods.
+        Mirrors the Kubernetes HPA Resource metric.
+      allOf:
+        - $ref: '#/components/schemas/ScalingMetricBase'
+        - type: object
+          required:
+            - resource
+          properties:
+            resource:
+              $ref: '#/components/schemas/ResourceMetricSource'
+
+    ResourceMetricSource:
+      type: object
+      description: |
+        Identifies a pod resource (cpu or memory) and its target. Mirrors the Kubernetes HPA
+        ResourceMetricSource.
+      required:
+        - name
+        - target
+      properties:
+        name:
+          type: string
+          description: The resource to scale on, for example "cpu" or "memory"
+          example: "cpu"
+        target:
+          $ref: '#/components/schemas/MetricTarget'
+
+    ExternalScalingMetric:
+      description: |
+        Scale on a custom metric served by kube-metrics-adapter (for example Nakadi
+        unconsumed-events or consumer-lag-seconds, SQS queue length, ZMON, or a Prometheus query).
+        Mirrors the Kubernetes HPA External metric shape.
+      allOf:
+        - $ref: '#/components/schemas/ScalingMetricBase'
+        - type: object
+          required:
+            - external
+          properties:
+            external:
+              $ref: '#/components/schemas/ExternalMetricSource'
+            config:
+              type: object
+              description: |
+                Optional kube-metrics-adapter configuration, rendered as
+                "metric-config.external.<metric-name>.<key>" annotations on the HPA
+                (for example {"nakadi/interval": "60s"}).
+              additionalProperties:
+                type: string
+
+    ExternalMetricSource:
+      type: object
+      description: |
+        Identifies an external metric and its target value. Mirrors the Kubernetes HPA
+        ExternalMetricSource.
+      required:
+        - metric
+        - target
+      properties:
+        metric:
+          $ref: '#/components/schemas/MetricIdentifier'
+        target:
+          $ref: '#/components/schemas/MetricTarget'
+
+    MetricIdentifier:
+      type: object
+      description: Identifies a metric by name and optional label selector (Kubernetes HPA MetricIdentifier)
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: The name of the metric
+          example: "my-nakadi-consumer"
+        selector:
+          $ref: '#/components/schemas/LabelSelector'
+
+    LabelSelector:
+      type: object
+      description: A Kubernetes label selector. Only matchLabels is supported.
+      properties:
+        matchLabels:
+          type: object
+          additionalProperties:
+            type: string
+
+    MetricTarget:
+      type: object
+      description: |
+        Defines how a metric value is compared against a target. Mirrors the Kubernetes HPA
+        MetricTarget. Set the field that matches the target type.
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/MetricTargetType'
+        averageUtilization:
+          type: integer
+          description: Target average utilization as a percentage (used with type Utilization)
+        averageValue:
+          type: string
+          description: Target average value across pods (used with type AverageValue)
+        value:
+          type: string
+          description: Target absolute value (used with type Value)
+
+    MetricTargetType:
+      type: string
+      description: How the metric value is interpreted against the target
+      x-extensible-enum:
+        - "Utilization"
+        - "AverageValue"
+        - "Value"
+
+    DynamoDbSubscription:
+      type: object
+      required:
+        - streamArn
+        - leaseTableName
+      properties:
+        streamArn:
+          description: Amazon Resource Name (arn) for a stream on a DynamoDB table.
+          example: "arn:aws:dynamodb:us-west-2:111122223333:table/TestTable/stream/2015-05-11T21:21:33.291"
+          type: string
+        leaseTableName:
+          description: |
+            A unique lease table (Amazon DynamoDB table) is required to keep track of the shards in a DynamoDB stream.
+            If absent, FES will attempt to create this table (requires dynamodb:CreateTable permission).
+          example: "my-fes-lease-table"
+          type: string
+        stsAssumeRoleArn:
+          description: |
+            Amazon Resource Name (arn) of a role to be assumed to access DynamoDB and DynamoDB Stream
+            (needed for a cross-account access)
+          example: "arn:aws:iam::111122223333:role/my-role"
+          type: string
+        arnResolutionMode:
+          $ref: '#/components/schemas/ArnResolutionMode'
+
+    ArnResolutionMode:
+      type: string
+      description: |
+        EXACT (default) - requires the exact stream ARN to be specified
+        DYNAMIC - Allows a wildcard (*) at the end of the ARN to enable dynamic fetching of the stream ID based on the tableName.
+      default: "EXACT"
+      x-extensible-enum:
+        - "EXACT"
+        - "DYNAMIC"
+
+    NakadiStreamsSubscription:
+      description: Configures a Nakadi data source, where a Nakadi event-type will provide the data.
+      allOf:
+        - $ref: '#/components/schemas/SourceBase'
+        - type: object
+          required:
+            - nakadiSubscription
+          properties:
+            nakadiSubscription:
+              $ref: '#/components/schemas/NakadiSubscription'
+            filter:
+              $ref: '#/components/schemas/Filter'
+            operations:
+              $ref: '#/components/schemas/NakadiOperations'
+            minReplicas:
+              $ref: '#/components/schemas/Replicas'
+            maxReplicas:
+              $ref: '#/components/schemas/Replicas'
+            hpaMetrics:
+              type: array
+              description: |
+                Optional metrics that drive horizontal autoscaling. Only used when maxReplicas is
+                set; if omitted while maxReplicas is set, autoscaling defaults to CPU utilization at 70%.
+              items:
+                $ref: '#/components/schemas/ScalingMetric'
+
+    NakadiSubscription:
+      type: object
+      required:
+        - eventTypeName
+        - consumerGroup
+        - adminTeams
+      properties:
+        eventTypeName:
+          description: Name of the event type to subscribe to.
+          example: "order.order-created"
+          type: string
+        consumerGroup:
+          description: Name of the consumer group used to create the subscription.
+          example: "order-event-consumer"
+          type: string
+        batchLimit:
+          type: integer
+          description: The maximum number of events to fetch in a single batch
+          example: 2048
+          default: 2048
+        maxUncommittedEvents:
+          type: integer
+          description: The maximum number of events that can be fetched but not yet committed
+          example: 8192
+          default: 8192
+        batchFlushTimeout:
+          type: integer
+          description: The maximum number of seconds to wait before flushing a batch
+          example: 10
+          default: 1
+        testDataFilter:
+          type: string
+          enum:
+            - "LIVE"
+            - "TEST"
+            - "LIVE_AND_TEST"
+          default: "LIVE"
+        readFrom:
+          description: Indicates whether the subscription should start consuming from the begin or end
+          example: "end|begin"
+          type: string
+          default: "end"
+          x-extensible-enum:
+            - "begin"
+            - "end"
+        adminTeams:
+          description: Name of the team that will be granted permissions on the subscription.
+          example: "order-team"
+          type: array
+          items:
+            type: string
+        adminUsers:
+          description: Names of the users that will be granted admin permissions on the subscription.
+          example: "someuser"
+          type: array
+          items:
+            type: string
+
+    Table:
+      type: object
+      description: Set this to limit the stream to a single table. Row updates to this table become the data source. Omit it to stream every table the publication publishes. Flows that read named columns from the row, such as the outbox flows, need a single table unless every table in scope has the same columns.
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: Name of a table to monitor.
+          example: mytable
+        idColumn:
+          type: string
+          description: The id column in the source table to use in telemetry.
+          example: id
+          default: id
+
+    TableIdColumns:
+      type: array
+      description: Key column overrides for a stream that is not limited to a single table, as Debezium `message.key.columns` expressions (`schema.table:column[,column...]`). Tables without an entry keep their primary key. Entries are connector-scoped and may reference any schema.
+      items:
+        type: string
+        pattern: '^[^:;,\s]+\.[^:;,\s]+:[^:;\s]+(,[^:;\s]+)*$'
+      example:
+        - "public.orders:order_id"
+        - "public.items:item_id,tenant_id"
+
+    DatabaseSchema:
+      type: string
+      description: Set this to limit the stream to a single database schema. Omit it to stream every schema the publication publishes.
+
+    FlowBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/FlowType'
+
+    FlowType:
+      type: string
+      description: This identifies type of the connector stream.
+      x-extensible-enum:
+        - "PostgresWalToKafkaEvent"
+        - "PostgresWalToGenericNakadiEvent"
+        - "PostgresWalToNakadiCdcDataEvent"
+        - "PostgresWalToRedisKvEvent"
+        - "DynamoDbStreamToGenericNakadiEvent"
+        - "AwsLambdaConversion"
+        - "JqConversion"
+        - "SqlConversion"
+
+    PostgresWalToGenericNakadiEvent:
+      description: Converts a Postgres Wal Source Record to a Nakadi Data Event
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          properties:
+            payloadColumn:
+              type: string
+              description: Name of the column holding the Json payload for the Nakadi event.
+              example: my_business_event
+              default: "payload"
+
+    PostgresWalToNakadiCdcDataEvent:
+      description: Converts a Postgres Wal Source Record to a Nakadi CDC Data Event
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          properties:
+            dataType:
+              type: string
+              description: Value of the data_type field in the Nakadi event.
+              example: change_data_capture
+              default: "CDC"
+
+    PostgresWalToRedisKvEvent:
+      description: Converts a Postgres Wal Source Record to a Redis string key and string value Event
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          required:
+            - redisKeyColumns
+          properties:
+            redisKeyPrefix:
+              description: A constant prefix to the key generated from the key columns. Defaults to the empty string.
+              type: string
+              default: ""
+            redisKeyColumns:
+              description: One or more columns that hold the key. Multiple column values are concatenated in order with the 'separator'
+              type: array
+              items:
+                type: string
+            redisKeySeparator:
+              description: The default separator used to build the redis key when using more than one redisKeyColumns
+              type: string
+              default: "."
+            redisValueColumn:
+              description: The name of the column holding the string value to associate with the key
+              type: string
+              default: "payload"
+
+    PostgresWalToKafkaEvent:
+      description: |
+        Converts a Postgres Wal Source Record to a Kafka Data Event.
+        Turns a WAL entry into a ProducerRecord(https://kafka.apache.org/23/javadoc/org/apache/kafka/clients/producer/ProducerRecord.html)
+        The topic is not required here since it can be provided in the sink.
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          required:
+            - kafkaValueColumn
+          properties:
+            kafkaValueColumn:
+              type: string
+              description: Column containing the record's value.
+            kafkaKeyColumn:
+              type: string
+              description: Column containing the record's key.
+            kafkaTopicColumn:
+              type: string
+              description: Column containing the record's topic. Must be provided either here or in the kafka sink config. If provided in both, this one wins.
+
+    DynamoDbStreamToGenericNakadiEvent:
+      description: Converts a DynamoDB Stream Source Record to a Nakadi Data Event
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          properties:
+            payloadColumn:
+              type: string
+              description: Name of the column holding the Json payload for the Nakadi event.
+              example: my_business_event
+              default: "payload"
+
+    AwsLambdaConversion:
+      description: Converts a Source Record using a function provided in the AWS Lambda
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          properties:
+            lambdaFunctionArn:
+              type: string
+              description: Name of the lambda function holding the data transformation logic from the Stream. Provide either FUNCTION_NAME or full ARN.
+              example: "arn:aws:lambda:eu-central-1:000000000000:function:test-function"
+              default: "test-function"
+
+    JqConversion:
+      description: Converts a Source Record using a provided JQ expression, using jackson-jq
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          required:
+            - jqExpression
+          properties:
+            jqEngine:
+              type: string
+              default: "jackson-jq"
+              x-extensible-enum:
+                - "jackson-jq"
+            jqExpression:
+              type: string
+              description: The jq expression for converting source input to sink output.
+              example: "{data_type: .after.data_type, data_op: .after.data_op, metadata: .after.metadata, data: .after.data}"
+              default: "."
+
+    SqlConversion:
+      description: Converts a Source Record using a provided SQL expression, using DuckDB as an in-memory stateless engine
+      allOf:
+        - $ref: '#/components/schemas/FlowBase'
+        - type: object
+          required:
+            - sqlStatement
+          properties:
+            sqlEngine:
+              type: string
+              default: "duckdb"
+              x-extensible-enum:
+                - "duckdb"
+            sqlStatement:
+              type: string
+              description: >
+                A SQL statement executed against DuckDB in-memory. Can be a simple SELECT query or include user-defined table creation.
+                The incoming JSON event is available via a temporary `source_event` table with a single JSON column named `event`.
+                Each result row is serialised to JSON and mapped to the sink event type.
+              example: "SELECT json_extract(event::JSON, '$.data') AS data, json_extract(event::JSON, '$.metadata') AS metadata FROM source_event"
+
+    SinkBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/SinkType'
+        maxBatchSize:
+          $ref: '#/components/schemas/MaxBatchSize'
+
+    MaxBatchSize:
+      type: integer
+      minimum: 1
+      default: 50
+      description: >
+        Max events per write request. Applied within each partition, after
+        partitioning. Client limits win if lower: SqsStandard 10, DynamoDb 100.
+        Not used by S3 or SqsFifo (one request per event).
+
+    SinkType:
+      type: string
+      description: This identifies type of the sink for the stream.
+      x-extensible-enum:
+        - "SqsStandard"
+        - "SqsFifo"
+        - "Nakadi"
+        - "S3"
+        - "DynamoDb"
+        - "Redis"
+        - "Kafka"
+        - "Sap"
+        - "Hopsworks"
+        - "Dynamic"
+        - "Jdbc"
+
+    SqsStandard:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - queueName
+          properties:
+            queueName:
+              type: string
+            queueUrl:
+              type: string
+            messageGroupIdFields:
+              $ref: '#/components/schemas/MessageGroupIdFields'
+
+    SqsFifo:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - queueName
+          properties:
+            queueName:
+              type: string
+            queueUrl:
+              type: string
+            messageGroupIdFields:
+              $ref: '#/components/schemas/MessageGroupIdFields'
+
+    Nakadi:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          properties:
+            eventType:
+              type: string
+              description: The nakadi event type.
+            nakadiBaseUri:
+              type: string
+              description: The Nakadi base URI is defaulted per cluster environment. This property can be used to override it.
+              format: uri
+              example: https://nakadi.example.com
+            partitionKeyFields:
+              $ref: '#/components/schemas/PartitionKeyFields'
+
+    S3:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - bucket
+            - key
+          properties:
+            bucket:
+              type: string
+              description: The name of the S3 bucket.
+            key:
+              $ref: '#/components/schemas/S3KeySpec'
+
+    DynamoDb:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - tableName
+          properties:
+            tableName:
+              type: string
+            partitionKeyFields:
+              $ref: '#/components/schemas/PartitionKeyFields'
+
+    Redis:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - redisConnectionUrls
+          properties:
+            redisConnectionUrls:
+              type: array
+              items:
+                type: string
+            redisAuthentication:
+              $ref: '#/components/schemas/RedisAuthenticationSpec'
+            redisClusterEnabled:
+              type: boolean
+              default: false
+
+    Kafka:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - kafkaBootstrapServers
+          properties:
+            kafkaTopicName:
+              type: string
+              description: The topic the event will be published to
+            kafkaBootstrapServers:
+              type: string
+              description: |
+                The kafka bootstrap servers. See https://docs.confluent.io/platform/current/installation/configuration/producer-configs.html#bootstrap-servers
+            partitionKeyFields:
+              $ref: '#/components/schemas/PartitionKeyFields'
+
+    Sap:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - sapDestination
+            - sapFunction
+            - sapAuthentication
+          properties:
+            sapDestination:
+              $ref: '#/components/schemas/SapDestination'
+            sapFunction:
+              $ref: '#/components/schemas/SapFunction'
+            sapAuthentication:
+              $ref: '#/components/schemas/SapAuthentication'
+
+    Hopsworks:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - hopsworksConnectionDetails
+            - hopsworksFeatureGroup
+            - hopsworksProjectName
+            - hopsworksAuthentication
+          properties:
+            hopsworksConnectionDetails:
+              $ref: '#/components/schemas/HopsworksConnectionDetails'
+            hopsworksFeatureGroup:
+              $ref: '#/components/schemas/HopsworksFeatureGroup'
+            hopsworksProjectName:
+              type: string
+              description: Hopsworks project name
+              example: "playground"
+            hopsworksAuthentication:
+              $ref: '#/components/schemas/HopsworksAuthentication'
+
+    Dynamic:
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - sinks
+          properties:
+            sinks:
+              type: object
+              minProperties: 1
+              description: >
+                Named sub-sinks that events can be routed to. Keys are user-defined names (e.g. `nakadi-orders`,
+                `ml-features`). The flow output must be an envelope with a `sink` field (the sub-sink name) and an `event` field (the event data).
+                The `sink` value must match one of the declared sink names exactly. Dynamic sinks cannot be nested.
+              additionalProperties:
+                $ref: '#/components/schemas/NonDynamicSink'
+
+    NonDynamicSink:
+      oneOf:
+        - $ref: '#/components/schemas/SqsStandard'
+        - $ref: '#/components/schemas/SqsFifo'
+        - $ref: '#/components/schemas/Nakadi'
+        - $ref: '#/components/schemas/Kafka'
+        - $ref: '#/components/schemas/S3'
+        - $ref: '#/components/schemas/DynamoDb'
+        - $ref: '#/components/schemas/Redis'
+        - $ref: '#/components/schemas/Sap'
+        - $ref: '#/components/schemas/Hopsworks'
+        - $ref: '#/components/schemas/Jdbc'
+      discriminator:
+        propertyName: type
+
+    PartitionKeyFields:
+      type: array
+      description: |
+        The fields in the payload to be used by FES to partition the Events prior to publishing.
+        Builders should define the same fields here as in the event type definition.
+        If FES can locate non-null values for these fields, it will consistently partition events for parallel publishing.
+        The declared fields should consistently identify an entity, such that logical event ordering can be preserved.
+        If set incorrectly or null values are found, FES will not attempt partitioning and will publish in sequential batches.
+        Example: ["user_id", "order.order_id"]
+      items:
+        type: string
+
+    MessageGroupIdFields:
+      type: array
+      description: |
+        The fields in the sink event to be used by FES to construct an SQS MessageGroupId.
+        If FES can locate non-null values for these fields, it will consistently construct MessageGroupId.
+        If set incorrectly or null values are found, FES will not attempt to construct MessageGroupId.
+        Example: ["user_id", "order.order_id"]
+      items:
+        type: string
+
+    SapDestination:
+      type: object
+      required:
+        - destinationName
+        - connectionDetails
+        - client
+      properties:
+        destinationName:
+          type: string
+          description: human provided unique and readable name for the destination.
+        userNameEnvVariable:
+          type: string
+          description: the name of the ENV variable holding the username
+          default: "SAP_USERNAME_FOR_SINK"
+        passwordEnvVariable:
+          type: string
+          description: the name of the ENV variable holding the password
+          default: "SAP_PASSWORD_FOR_SINK"
+        connectionDetails:
+          $ref: "#/components/schemas/SapConnection"
+        client:
+          type: string
+          description: The SAP client (mandant) identifier (e.g., "100").
+          default: "100"
+      additionalProperties:
+        description: Additional SAP configuration options to overwrite
+        type: string
+        example:
+          "jco.client.lang": "DE"
+          "jco.pool_capacity": "15"
+
+    SapConnectionBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/SapConnectionType'
+
+    SapConnection:
+      oneOf:
+        - $ref: '#/components/schemas/SapDirectConnection'
+        - $ref: '#/components/schemas/SapLbConnection'
+      discriminator:
+        propertyName: type
+        mapping:
+          Direct: '#/components/schemas/SapDirectConnection'
+          LoadBalanced: '#/components/schemas/SapLbConnection'
+
+    SapConnectionType:
+      type: string
+      description: This identifies the type of the SAP function being invoked.
+      x-extensible-enum:
+        - "Direct"
+        - "LoadBalanced"
+
+    SapDirectConnection:
+      allOf:
+        - $ref: '#/components/schemas/SapConnectionBase'
+        - type: object
+          required:
+            - asHost
+            - sysNr
+          properties:
+            asHost:
+              type: string
+              description: "The SAP application server hostname."
+            sysNr:
+              type: string
+              pattern: "^[0-9]{2}$"
+              description: "The SAP system number (e.g., '00')."
+
+    SapLbConnection:
+      description: "Load-balanced connection using an SAP message server."
+      allOf:
+        - $ref: '#/components/schemas/SapConnectionBase'
+        - type: object
+          required:
+            - r3Name
+            - msHost
+            - msServ
+            - group
+          properties:
+            r3Name:
+              type: string
+              description: "The R/3 system name."
+            msHost:
+              type: string
+              description: "The SAP message server hostname."
+            msServ:
+              type: string
+              description: "The message server service or port (e.g., '3600')."
+            group:
+              type: string
+              description: "The server group for load balancing."
+
+    SapFunctionBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/SapFunctionType'
+
+    SapFunction:
+      oneOf:
+        - $ref: '#/components/schemas/SapFunctionWithSingleHardcodedInputParameter'
+      discriminator:
+        propertyName: type
+        mapping:
+          SingleHardcodedInputParameter: '#/components/schemas/SapFunctionWithSingleHardcodedInputParameter'
+
+    SapFunctionWithSingleHardcodedInputParameter:
+      allOf:
+        - $ref: '#/components/schemas/SapFunctionBase'
+        - type: object
+          required:
+            - functionName
+            - inputFieldName
+          properties:
+            functionName:
+              type: string
+              description: |
+                The RFC function name
+            inputFieldName:
+              type: string
+              description: |
+                The RFC function input field name
+
+    SapFunctionType:
+      type: string
+      description: This identifies the type of the SAP function being invoked.
+      x-extensible-enum:
+        - "SingleHardcodedInputParameter"
+
+    SapAuthenticationType:
+      type: string
+      x-extensible-enum:
+        - "SapAuthenticationSecret"
+
+    SapAuthenticationBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/SapAuthenticationType'
+
+    SapAuthentication:
+      oneOf:
+        - $ref: '#/components/schemas/SapAuthenticationSecret'
+      discriminator:
+        propertyName: type
+
+    SapAuthenticationSecret:
+      description: |
+        Sap secret authentication.
+      allOf:
+        - $ref: '#/components/schemas/SapAuthenticationBase'
+        - type: object
+          required:
+            - name
+            - userKey
+            - passwordKey
+          properties:
+            name:
+              type: string
+              description: |
+                Name of the secret to extract the username and password from.
+            userKey:
+              type: string
+              description: |
+                The key in the secret which contains the username to be used for connection
+            passwordKey:
+              type: string
+              description: |
+                The key in the secret which contains the password to be used for connection.
+
+    HopsworksConnectionDetails:
+      type: object
+      properties:
+        hostUrl:
+          type: string
+          description: Hopsworks instance URL
+          format: uri
+          default: "feature-store.example.com"
+          example: "feature-store.example.com"
+        hostPort:
+          type: integer
+          description: Hopsworks instance port
+          example: 443
+          default: 443
+
+    HopsworksAuthenticationType:
+      type: string
+      x-extensible-enum:
+        - "HopsworksApiKeySecret"
+
+    HopsworksAuthenticationBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/HopsworksAuthenticationType'
+
+    HopsworksAuthentication:
+      oneOf:
+        - $ref: '#/components/schemas/HopsworksApiKeySecret'
+      discriminator:
+        propertyName: type
+
+    HopsworksApiKeySecret:
+      allOf:
+        - $ref: '#/components/schemas/HopsworksAuthenticationBase'
+        - type: object
+          required:
+            - name
+            - apiKeyKey
+          properties:
+            name:
+              type: string
+              description: Name of the K8s secret containing the API key
+            apiKeyKey:
+              type: string
+              description: The key in the secret which holds the API key value
+            apiKeyEnvVariable:
+              type: string
+              description: The env var name the operator will inject the secret value into
+              default: "HOPSWORKS_API_KEY"
+
+    HopsworksFeatureGroup:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          description: Name of the target feature group
+          example: "user_features"
+        version:
+          type: integer
+          description: Version of the feature group
+          default: 1
+          example: 1
+          minimum: 1
+
+    DatePartitionedUuid:
+      description: >
+        The S3 object's keys are auto generated by FES using UUID and current date/time with Hive-style partitioning.
+        The partitionPattern uses Java DateTimeFormatter syntax. Literal text must be enclosed in single quotes.
+        Because YAML also uses quotes, wrap the entire value in double quotes in your manifest.
+      allOf:
+        - $ref: '#/components/schemas/S3KeyBase'
+        - type: object
+          properties:
+            keyPrefix:
+              type: string
+              description: The prefix of the generated key (without trailing slash).
+              default: ""
+              example: "fes/output/"
+            partitionPattern:
+              type: string
+              description: |
+                The template for generating date-partitioned S3 keys.
+                This uses standard Java DateTimeFormatter syntax.
+
+                CRITICAL ESCAPING RULE:
+                Any literal text (like 'dt=', 'year=', or slashes) MUST be enclosed in single quotes.
+
+                Because YAML also uses quotes, wrap the entire value in double quotes in your manifest.
+
+                Common Examples:
+                - Hive Daily (Default): "'dt='yyyy-MM-dd"
+                    -> dt=2026-07-29
+                - Hive Hourly:          "'dt='yyyy-MM-dd-HH"
+                    -> dt=2026-07-29-11
+                - Multi-level Hive:     "'year='yyyy/'month='MM/'day='dd"
+                    -> year=2026/month=07/day=29
+                - Standard Slashes:     "yyyy/MM/dd"
+                    -> 2026/07/29
+              default: "'dt='yyyy-MM-dd"
+              example: "'dt='yyyy-MM-dd-HH"
+
+    GeneratedUuid:
+      description: >
+        The S3 object's keys are auto generated by FES, using UUID and current date and time.
+        The generated key is constructed as follows: <keyPrefix>/<uuid>.json
+      allOf:
+        - $ref: '#/components/schemas/S3KeyBase'
+        - type: object
+          properties:
+            keyPrefix:
+              type: string
+              description: The prefix of the generated key.
+              default: ""
+              example: "fes/output/"
+
+    S3KeyBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/S3KeyType'
+
+    S3KeySpec:
+      oneOf:
+        - $ref: '#/components/schemas/DatePartitionedUuid'
+        - $ref: '#/components/schemas/GeneratedUuid'
+      discriminator:
+        propertyName: type
+
+    S3KeyType:
+      type: string
+      description: This identifies the type of the s3 key building strategy.
+      x-extensible-enum:
+        - "DatePartitionedUuid"
+        - "GeneratedUuid"
+
+    RedisAuthenticationType:
+      type: string
+      description: This identifies the type of authentication to use for redis
+      x-extensible-enum:
+        - "RedisLegacyAuthenticationSecret"
+        - "RedisACLAuthenticationSecret"
+
+    RedisAuthenticationBase:
+      type: object
+      required:
+        - type
+        - name
+        - passwordKey
+      properties:
+        type:
+          $ref: '#/components/schemas/RedisAuthenticationType'
+        name:
+          type: string
+          description: |
+            Name of the secret to extract the username and password from.
+        passwordKey:
+          type: string
+          description: |
+            The key in the secret which contains the password to be used for redis authentication (ACL or legacy)
+
+    RedisAuthenticationSpec:
+      oneOf:
+        - $ref: '#/components/schemas/RedisLegacyAuthenticationSecret'
+        - $ref: '#/components/schemas/RedisACLAuthenticationSecret'
+      discriminator:
+        propertyName: type
+
+    RedisLegacyAuthenticationSecret:
+      allOf:
+        - $ref: '#/components/schemas/RedisAuthenticationBase'
+        - type: object
+
+    RedisACLAuthenticationSecret:
+      allOf:
+        - $ref: '#/components/schemas/RedisAuthenticationBase'
+        - type: object
+          required:
+            - userKey
+          properties:
+            userKey:
+              type: string
+              description: |
+                The key in the secret which contains the username to be used for redis ACL authentication.
+
+    None:
+      allOf:
+        - $ref: '#/components/schemas/RecoveryBase'
+        - type: object
+
+    Ignore:
+      allOf:
+        - $ref: '#/components/schemas/RecoveryBase'
+        - type: object
+
+    DeadLetter:
+      allOf:
+        - $ref: '#/components/schemas/RecoveryBase'
+        - type: object
+          required:
+            - sink
+          properties:
+            sink:
+              $ref: '#/components/schemas/DeadLetterSink'
+
+    RecoveryBase:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          $ref: '#/components/schemas/RecoveryType'
+
+    RecoveryType:
+      type: string
+      description: This identifies type of the recovery strategy.
+      x-extensible-enum:
+        - "None"
+        - "Ignore"
+        - "DeadLetter"
+
+    DeadLetterSink:
+      oneOf:
+        - $ref: '#/components/schemas/SqsStandard'
+        - $ref: '#/components/schemas/SqsFifo'
+        - $ref: '#/components/schemas/Nakadi'
+        - $ref: '#/components/schemas/S3'
+        - $ref: '#/components/schemas/DynamoDb'
+        - $ref: '#/components/schemas/Jdbc'
+      discriminator:
+        propertyName: type
+
+    Jdbc:
+      description: Sends events to a JDBC-compatible database (supports PostgreSQL) via INSERT/UPSERT.
+      allOf:
+        - $ref: '#/components/schemas/SinkBase'
+        - type: object
+          required:
+            - jdbcUrl
+            - databaseAuthentication
+            - sqlStatement
+          properties:
+            jdbcUrl:
+              type: string
+              description: JDBC connection URL. Prefix determines dialect (supports jdbc:postgresql).
+              example: jdbc:postgresql://host:5432/database
+            databaseAuthentication:
+              $ref: '#/components/schemas/DatabaseAuthenticationSecret'
+            sqlStatement:
+              type: string
+              description: |
+                A single PostgreSQL DML statement (INSERT/UPDATE/DELETE) that reads the event from the CTE
+                `sink_input`, which exposes the serialized event as `sink_input.event` (jsonb). Unlike the
+                SqlConversion flow's statement, this is the terminal write and is deliberately restricted:
+                it must be one statement, cannot include multiple statements or DDL, and must not begin with
+                its own WITH clause (FES prepends the `sink_input` CTE).
+                Example: `INSERT INTO orders (id, total) SELECT event->>'id', (event->>'total')::numeric FROM sink_input ON CONFLICT (id) DO UPDATE SET total = EXCLUDED.total`
+                If partitionKeyFields is set to parallelise writes, it must be the columns that identify the
+                row this statement affects (for an upsert, its conflict key), so events for the same row are
+                written in order rather than concurrently.
+            partitionKeyFields:
+              $ref: '#/components/schemas/PartitionKeyFields'
+
+    AdvancedTuning:
+      type: object
+      properties:
+        podTemplate:
+          type: object
+          description: Customizations within the pod template.
+          properties:
+            metadata:
+              type: object
+              description: Standard object metadata.
+              properties:
+                annotations:
+                  type: object
+                  description: Key-value pairs for annotating the pod.
+                  additionalProperties:
+                    type: string

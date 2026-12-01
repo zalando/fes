@@ -1,0 +1,1514 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fabriceventstreams.zalando.org
+  labels:
+    application: fabric-event-streams
+spec:
+  group: zalando.org
+  names:
+    kind: FabricEventStream
+    listKind: FabricEventStreamList
+    plural: fabriceventstreams
+    singular: fabriceventstream
+    shortNames:
+      - fes
+    categories:
+      - all
+  scope: Namespaced
+  conversion:
+    strategy: None
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: ApplicationID
+          type: string
+          jsonPath: .spec.applicationId
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required:
+                - eventStreams
+                - applicationId
+              properties:
+                applicationId:
+                  type: string
+                  description: The application name that these streams belong to, as registered in your service registry
+                  example: donut
+                serviceAccountName:
+                  type: string
+                  description: Name of the Kubernetes ServiceAccount to assign to the connector pod(s). Use for IRSA (IAM Roles for Service Accounts).
+                advancedTuning:
+                  type: object
+                  properties:
+                    podTemplate:
+                      type: object
+                      description: Customizations within the pod template, applied to all streams in this FES resource.
+                      properties:
+                        metadata:
+                          type: object
+                          description: Standard object metadata.
+                          properties:
+                            annotations:
+                              type: object
+                              description: Key-value pairs for annotating the pod.
+                              additionalProperties:
+                                type: string
+                eventStreams:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - source
+                      - sink
+                    properties:
+                      uniqueStreamId:
+                        type: string
+                        description: |
+                          A unique-per-namespace ID supplied by a human to use for the deployment name.
+                          Used to help distinguish streams from each other in telemetry output.
+                          Ignored if multiple streams share the same source specification
+                        maxLength: 20
+                      source:
+                        description: |
+                          This section configures the data source.
+                        type: object
+                        properties:
+                          type:
+                            type: string
+                          jdbcConnection:
+                            type: object
+                            description: Represents a JDBC connection to a replication slot.
+                            required:
+                              - slotName
+                              - jdbcUrl
+                              - databaseAuthentication
+                              # This is made required temporarily while we are decommissioning the old default value wal2json.
+                              - pluginType
+                            properties:
+                              slotName:
+                                type: string
+                                description: The name of an existing replication slot to connect to.
+                                pattern: "^[0-9a-zA-Z_]+$"
+                                maxLength: 63
+                                example: my_slot
+                              pluginType:
+                                type: string
+                                description: Postgres WAL plugin. Only valid value now is `pgoutput`.
+                                example: pgoutput
+                                enum:
+                                  - pgoutput
+                              publicationName:
+                                type: string
+                                description: |
+                                  The name of the Publication to subscribe to when using `pgoutput` plugin type.
+                                  https://www.postgresql.org/docs/14/logical-replication-publication.html
+                                  Create the publication on the database, tailored to your CDC needs. It is the
+                                  source of truth for which tables are streamed. FES does not create or change it
+                                  unless you override `publication.autocreate.mode`.
+                                pattern: "^[0-9a-zA-Z_]+$"
+                                example: my_fes_publication
+                              jdbcUrl:
+                                type: string
+                                description: JDBC url of the database to connect to.
+                                example: jdbc:postgresql://host:port/database?sslmode=require
+                              databaseAuthentication:
+                                type: object
+                                description: Represents a Kubernetes secret.
+                                required:
+                                  - type
+                                  - name
+                                  - userKey
+                                  - passwordKey
+                                properties:
+                                  type:
+                                    type: string
+                                    pattern: "^DatabaseAuthenticationSecret$"
+                                  name:
+                                    type: string
+                                    description: |
+                                      Name of the secret to extract the username and password from.
+                                  userKey:
+                                    type: string
+                                    description: |
+                                      The key in the secret which contains the username to be used for logical replication.
+                                  passwordKey:
+                                    type: string
+                                    description: |
+                                      The key in the secret which contains the password to be used for logical replication.
+                                oneOf:
+                                  - required:
+                                      - type
+                                      - name
+                                      - userKey
+                                      - passwordKey
+                                    properties:
+                                      type:
+                                        pattern: "^DatabaseAuthenticationSecret$"
+                          schema:
+                            type: string
+                            description: Set this to limit the stream to a single database schema. Omit it to stream every schema the publication publishes. Defaults to `public` when `table` is set.
+                            example: public
+                          table:
+                            type: object
+                            description: Set this to limit the stream to a single table. Omit it to stream every table the publication publishes.
+                            required:
+                              - name
+                            properties:
+                              name:
+                                type: string
+                                description: Table name.
+                                example: mytable
+                              idColumn:
+                                type: string
+                                description: The id column in the source table to use in telemetry. Defaults to `id`
+                                example: id
+                          idColumns:
+                            type: array
+                            description: Key column overrides for a stream that is not limited to a single table, as Debezium message.key.columns expressions `schema.table:column[,column...]`. Tables without an entry keep their primary key. (This is only used for telemetry purposes, doesn't change the actual behavior.)
+                            example: ["public.orders:order_id", "public.items:item_id,tenant_id"]
+                            items:
+                              type: string
+                              pattern: '^[^:;,\s]+\.[^:;,\s]+:[^:;\s]+(,[^:;\s]+)*$'
+                          subscription:
+                            type: object
+                            description: DynamoDb stream arn and lease table to use for a subscription
+                            required:
+                              - streamArn
+                              - leaseTableName
+                            properties:
+                              leaseTableName:
+                                type: string
+                                description: |
+                                  The lease table used by the the KCL connector to keep track of shard positions in the DynamoDb Stream.
+                                  Defaults to the fes resource name if not specified
+                              streamArn:
+                                type: string
+                                description: DynamoDb stream name to connect to
+                              stsAssumeRoleArn:
+                                type: string
+                                description: |
+                                  ARN of a role to be assumed to access DynamoDB and DynamoDB Stream
+                                  (needed for a cross-account access)
+                              arnResolutionMode:
+                                type: string
+                                description: |
+                                  EXACT (default) - requires the exact stream ARN to be specified
+                                  DYNAMIC - Allows a wildcard (*) at the end of the ARN to enable dynamic fetching of the stream ID based on the tableName.
+                                default: "EXACT"
+                                enum:
+                                  - "EXACT"
+                                  - "DYNAMIC"
+                          nakadiSubscription:
+                            type: object
+                            description: Nakadi event-type to subscribe to
+                            required:
+                              - eventTypeName
+                              - consumerGroup
+                              - adminTeams
+                            properties:
+                              eventTypeName:
+                                type: string
+                                description: The event type to receive
+                              consumerGroup:
+                                type: string
+                                description: What consumer group to use when creating or connecting to the stream
+                              adminTeams:
+                                type: array
+                                description: Names of the teams that will be added as admin permissions on the subscription. Changes to this config will only affect newly created subscriptions
+                                items:
+                                  type: string
+                              adminUsers:
+                                type: array
+                                description: Names of the users that will be added with admin permissions on the subscription. Changes to this config will only affect newly created subscriptions
+                                items:
+                                  type: string
+                              batchLimit:
+                                type: integer
+                                description: The maximum number of events to fetch in a single batch
+                                example: "100"
+                              maxUncommittedEvents:
+                                type: integer
+                                description: The maximum number of events that can be fetched but not yet committed
+                                example: "1000"
+                              batchFlushTimeout:
+                                type: integer
+                                description: The maximum number of seconds to wait before flushing a batch. Default is 1 second if not specified
+                                example: "10"
+                              testDataFilter:
+                                type: string
+                                enum:
+                                  - "LIVE"
+                                  - "TEST"
+                                  - "LIVE_AND_TEST"
+                              readFrom:
+                                description: By default, new subscription start reading the end, use this to change to begin
+                                example: "end"
+                                type: string
+                                enum:
+                                  - "begin"
+                                  - "end"
+                          filter:
+                            description: JsonPath can be used to filter entities from the event stream. For example, to only emit events if an entity had its status set to active after the change OR if its status was active before the change. See example
+                            example: "[?(@.after.status=='active' || @.before.status=='active')]"
+                            type: string
+                            format: jsonpath
+                          minReplicas:
+                            description: Min replicas can be used to specify the number of replicas to use for the component to scale horizontally
+                            example: "3"
+                            type: integer
+                          maxReplicas:
+                            description: Max replicas sets the upper bound for horizontal autoscaling. Setting this enables a HorizontalPodAutoscaler for the connector.
+                            example: "5"
+                            type: integer
+                          hpaMetrics:
+                            description: |
+                              Optional metrics that drive horizontal autoscaling. Only used when maxReplicas is set;
+                              if omitted while maxReplicas is set, autoscaling defaults to CPU utilization at 70%.
+                            type: array
+                            items:
+                              type: object
+                              required:
+                                - type
+                              properties:
+                                type:
+                                  description: The kind of scaling metric. Resource scales on pod CPU/memory; External scales on a custom metric served by kube-metrics-adapter.
+                                  type: string
+                                  enum:
+                                    - "Resource"
+                                    - "External"
+                                resource:
+                                  description: For Resource metrics, the pod resource (cpu/memory) and its target (mirrors the Kubernetes HPA Resource metric).
+                                  type: object
+                                  properties:
+                                    name:
+                                      type: string
+                                    target:
+                                      type: object
+                                      properties:
+                                        type:
+                                          type: string
+                                          enum:
+                                            - "Utilization"
+                                            - "AverageValue"
+                                            - "Value"
+                                        averageUtilization:
+                                          type: integer
+                                        averageValue:
+                                          type: string
+                                        value:
+                                          type: string
+                                external:
+                                  description: |
+                                    For External metrics, the metric identifier and target value.
+                                  type: object
+                                  properties:
+                                    metric:
+                                      type: object
+                                      properties:
+                                        name:
+                                          type: string
+                                        selector:
+                                          type: object
+                                          properties:
+                                            matchLabels:
+                                              type: object
+                                              additionalProperties:
+                                                type: string
+                                    target:
+                                      type: object
+                                      properties:
+                                        type:
+                                          type: string
+                                          enum:
+                                            - "Utilization"
+                                            - "AverageValue"
+                                            - "Value"
+                                        averageUtilization:
+                                          type: integer
+                                        averageValue:
+                                          type: string
+                                        value:
+                                          type: string
+                                config:
+                                  description: Optional kube-metrics-adapter tuning rendered as metric-config.external.<metric>.<key> annotations on the HPA.
+                                  type: object
+                                  additionalProperties:
+                                    type: string
+                          operations:
+                            description: |
+                              List of source operations that should be processed.
+                              Default behaviour is to only skip DynamoDB REMOVE and Postgres DELETE operations.
+                            example: ["INSERT", "UPDATE", "DELETE"]
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - "INSERT"
+                                - "UPDATE"
+                                - "MODIFY"
+                                - "DELETE"
+                                - "REMOVE"
+                                - "C"
+                                - "U"
+                                - "D"
+                                - "S"
+                        oneOf:
+                          - required:
+                              - type
+                              - jdbcConnection
+                            properties:
+                              type:
+                                pattern: "^PostgresLogicalReplication$"
+                          - required:
+                              - type
+                              - subscription
+                            properties:
+                              type:
+                                pattern: "^DynamoDbStreamsSubscription$"
+                          - required:
+                              - type
+                              - nakadiSubscription
+                            properties:
+                              type:
+                                pattern: "^NakadiStreamsSubscription$"
+                      flow:
+                        type: object
+                        description: |
+                          This section configures how the data from the source will be processed or transformed.
+                        properties:
+                          type:
+                            type: string
+                          dataType:
+                            type: string
+                            description: Value of the data_type field in the Nakadi event.
+                            example: change_data_capture
+                          payloadColumn:
+                            type: string
+                            description: Name of the column holding the Json payload for the Nakadi event. Defaults to 'payload'
+                            example: my_business_event
+                          redisKeyPrefix:
+                            type: string
+                            description: The prefix to add to the constructed key value to be added to redis. Defaults to the empty string.
+                            example: "prefix:"
+                          redisKeyColumns:
+                            type: array
+                            items:
+                              type: string
+                            description: The names of the columns who's values will be concatenated together seperated by redisKeySeparator and prefixed by redisKeyPrefix
+                            example: ["id", "sub_id"]
+                          redisValueColumn:
+                            type: string
+                            description: Name of the column holding the value of the key that will be stored in redis. Defaults to 'payload'
+                            example: value_column
+                          redisKeySeparator:
+                            type: string
+                            description: The separator character used to seperated redisKeyColumns value(s) when constructing a key. Defaults to '.'
+                            example: .
+                          lambdaFunctionArn:
+                            type: string
+                            description: Name of the lambda function holding the data transformation logic from the Stream.
+                            example: "arn:aws:lambda:eu-central-1:000000000000:function:order-event-converter"
+                          kafkaValueColumn:
+                            type: string
+                            description: Name of the column holding value for the kafka sink.
+                            example: data_col
+                          kafkaKeyColumn:
+                            type: string
+                            description: Name of the column holding the key for the kafka sink.
+                            example: key_col
+                          kafkaTopicColumn:
+                            type: string
+                            description: Name of the column holding the topic, overrides value in the kafka sink if present.
+                            example: topic_col
+                          jqEngine:
+                            type: string
+                            description: |
+                              The jq implementation to use. Currently only jackson-jq (https://github.com/eiiches/jackson-jq)
+                              is supported, but this might change in the future. Different engines
+                              might support additional features or have different compatibility issues.
+                            example: "jackson-jq"
+                          jqExpression:
+                            type: string
+                            description: The jq expression for converting source input to sink output.
+                            example: "{data_type: .after.data_type, data_op: .after.data_op, metadata: .after.metadata, data: .after.data}"
+                          sqlEngine:
+                            type: string
+                            description: |
+                              The SQL engine to use for stateless JSON transformation.
+                              Currently only duckdb is supported.
+                            example: "duckdb"
+                          sqlStatement:
+                            type: string
+                            description: >
+                              A SQL SELECT statement which fetches and transform data from a
+                              table `source_event` with single JSON column `event` (the incoming
+                              event will be inserted there beforehand).
+                              Each result row is mapped to the sink event type.
+                            example: |
+                               SELECT json_extract(event, '$.data') AS data,
+                                      json_extract(event, '$.metadata') AS metadata
+                                 FROM source_event
+                        oneOf:
+                          - required:
+                              - type
+                            properties:
+                              type:
+                                pattern: "^PostgresWalToGenericNakadiEvent$|^DynamoDbStreamToGenericNakadiEvent$"
+                          - required:
+                              - type
+                              - lambdaFunctionArn
+                            properties:
+                              type:
+                                pattern: "^AwsLambdaConversion$"
+                          - required:
+                              - type
+                              - jqExpression
+                            properties:
+                              type:
+                                pattern: "^JqConversion$"
+                          - required:
+                              - type
+                              - sqlStatement
+                            properties:
+                              type:
+                                pattern: "^SqlConversion$"
+                          - required:
+                              - type
+                            properties:
+                              type:
+                                pattern: "^PostgresWalToNakadiCdcDataEvent$"
+                          - required:
+                              - type
+                              - redisKeyColumns
+                            properties:
+                              type:
+                                pattern: "^PostgresWalToRedisKvEvent$"
+                          - required:
+                              - type
+                              - kafkaValueColumn
+                            properties:
+                              type:
+                                pattern: "^PostgresWalToKafkaEvent$"
+                      # PRIMARY SINK DEFINITION (v1): This is where all sink types and their fields are defined within this CRD.
+                      # Add new sink types and properties HERE.
+                      # IMPORTANT: The 'sinks' block below is a member of the Dynamic Sink specification, it contains
+                      # a copy of this schema and must be kept in sync when adding new sink types or properties.
+                      # Also consider whether recovery.sink (further below) needs updating too.
+                      sink:
+                        description: A sink belonging to an event stream.
+                        type: object
+                        properties:
+                          type:
+                            type: string
+                          queueName:
+                            type: string
+                          queueUrl:
+                            type: string
+                          messageGroupIdFields:
+                            type: array
+                            description: |
+                              The fields in the sink event to be used by FES to construct an SQS MessageGroupId.
+                              If FES can locate non-null values for these fields, it will consistently construct MessageGroupId.
+                              If set incorrectly or null values are found, FES will not attempt to construct MessageGroupId.
+                              Example: ["user_id", "order.order_id"]
+                            items:
+                              type: string
+                          maxBatchSize:
+                            type: integer
+                            minimum: 1
+                          eventType:
+                            type: string
+                            description: The nakadi event type.
+                          nakadiBaseUri:
+                            type: string
+                            description: The Nakadi base URI is defaulted per cluster environment. This property can be used to override it.
+                            format: uri
+                            example: https://nakadi.example.com
+                          partitionKeyFields:
+                            type: array
+                            description: |
+                              The fields in the payload to be used by FES to partition the Events prior to publishing.
+                              Builders should define the same fields here as in the event type definition.
+                              If FES can locate non-null values for these fields, it will consistently partition events for parallel publishing.
+                              The declared fields should consistently identify an entity, such that logical event ordering can be preserved.
+                              If set incorrectly or null values are found, FES will not attempt partitioning and will publish in sequential batches.
+                              Example: ["user_id", "order.order_id"]
+                            items:
+                              type: string
+                          bucket:
+                            type: string
+                            description: The name of the S3 bucket.
+                          key:
+                            type: object
+                            description: Defines how FES should derive the s3 key for each event.
+                            properties:
+                              type:
+                                type: string
+                                enum:
+                                  - GeneratedUuid
+                                  - DatePartitionedUuid
+                                description: |
+                                  The type of key derivation. Currently two ways are defined:
+
+                                  * `GeneratedUuid` – generates a key from the `keyPrefix` and an autogenerated UUID.
+                                  * `DatePartitionedUuid` – generates a key from the `keyPrefix` and the current
+                                     date/time, using the `partitionPattern`.
+                              keyPrefix:
+                                type: string
+                                description: The prefix of the generated key.
+                                example: "fes/output/"
+                              partitionPattern:
+                                type: string
+                                description: |
+                                  The template for generating date-partitioned S3 keys.
+                                  This uses standard Java DateTimeFormatter syntax.
+
+                                  CRITICAL ESCAPING RULE:
+                                  Any literal text (like 'dt=', 'year=', or slashes) MUST be enclosed in single quotes.
+
+                                  Because YAML also uses quotes, wrap the entire value in double quotes in your manifest.
+
+                                  Common Examples:
+                                  - Hive Daily (Default): "'dt='yyyy-MM-dd"
+                                      -> dt=2026-07-29
+                                  - Hive Hourly:          "'dt='yyyy-MM-dd-HH"
+                                      -> dt=2026-07-29-11
+                                  - Multi-level Hive:     "'year='yyyy/'month='MM/'day='dd"
+                                      -> year=2026/month=07/day=29
+                                  - Standard Slashes:     "yyyy/MM/dd"
+                                      -> 2026/07/29
+                                default: "'dt='yyyy-MM-dd"
+                                example: "'dt='yyyy-MM-dd-HH"
+                            oneOf:
+                              - required:
+                                  - type
+                                properties:
+                                  type:
+                                    pattern: "^GeneratedUuid"
+                              - required:
+                                  - type
+                                properties:
+                                  type:
+                                    pattern: "^DatePartitionedUuid"
+                          tableName:
+                            type: string
+                          kafkaTopicName:
+                            description: The kafka topic which events will be published to
+                            type: string
+                          kafkaBootstrapServers:
+                            type: string
+                            description: |
+                              The kafka bootstrap servers. See https://docs.confluent.io/platform/current/installation/configuration/producer-configs.html#bootstrap-servers
+                          redisClusterEnabled:
+                            type: boolean
+                            description: |
+                              If the redis instances being connected to are a redis cluster, then this needs to specified as true.
+                              Non clustered redis instances operating in a main node/replica configuration do not need to specify this property.
+                          redisConnectionUrls:
+                            type: array
+                            description: |
+                              The redis connection urls used to connect to the redis instance(s) to sink to.
+                              Example: ["rediss://instance1.myredis-host.com:6379/0", "rediss://instance2.myredis-host.com:6379/0"]
+                            items:
+                              type: string
+                          redisAuthentication:
+                            type: object
+                            description: Represents a Kubernetes secret.
+                            required:
+                              - type
+                              - name
+                              - passwordKey
+                              - userKey
+                            properties:
+                              type:
+                                type: string
+                                pattern: "^Redis.*AuthenticationSecret$"
+                              name:
+                                type: string
+                                description: |
+                                  Name of the secret to extract the username and password from.
+                              userKey:
+                                type: string
+                                description: |
+                                  The key in the secret which contains the username to be used for redis ACL authentication.
+                                  (Not required when using RedisLegacyAuthenticationSecret)
+                              passwordKey:
+                                type: string
+                                description: |
+                                  The key in the secret which contains the password to be used for redis authentication (ACL or legacy)
+                            oneOf:
+                              - required:
+                                  - type
+                                  - name
+                                  - passwordKey
+                                properties:
+                                  type:
+                                    pattern: "^RedisLegacyAuthenticationSecret$"
+                              - required:
+                                  - type
+                                  - name
+                                  - userKey
+                                  - passwordKey
+                                properties:
+                                  type:
+                                    pattern: "^RedisACLAuthenticationSecret$"
+                          sapFunction:
+                            type: object
+                            description: |
+                              The SAP RFC function to be invoked
+                            properties:
+                              type:
+                                type: string
+                                description: |
+                                  The type of SAP function being configured.
+                                  Initially only supporting a single defined input parameter
+                              functionName:
+                                type: string
+                                description: The name of the SAP function to be invoked
+                              inputFieldName:
+                                type: string
+                                description: The SAP function input field name
+                            oneOf:
+                              - required:
+                                  - type
+                                  - functionName
+                                  - inputFieldName
+                                properties:
+                                  type:
+                                    pattern: "^SingleHardcodedInputParameter"
+                          sapDestination:
+                            type: object
+                            required:
+                              - destinationName
+                              - connectionDetails
+                              - client
+                            properties:
+                              destinationName:
+                                type: string
+                                description: human provided unique and readable name for the destination.
+                              connectionDetails:
+                                type: object
+                                properties:
+                                  type:
+                                    type: string
+                                    description: The type of SAP function configuration.
+                                  asHost:
+                                    type: string
+                                    description: The SAP application server hostname.
+                                  sysNr:
+                                    type: string
+                                    pattern: "^[0-9]{2}$"
+                                    description: The SAP system number (e.g., '00').
+                                  r3Name:
+                                    type: string
+                                    description: The R/3 system name.
+                                  msHost:
+                                    type: string
+                                    description: The SAP message server hostname.
+                                  msServ:
+                                    type: string
+                                    description: The message server service or port (e.g., '3600').
+                                  group:
+                                    type: string
+                                    description: The server group for load balancing.
+                                oneOf:
+                                  - required:
+                                      - type
+                                      - asHost
+                                      - sysNr
+                                    properties:
+                                      type:
+                                        pattern: "^Direct"
+                                  - required:
+                                      - type
+                                      - r3Name
+                                      - msHost
+                                      - msServ
+                                      - group
+                                    properties:
+                                      type:
+                                        pattern: "^LoadBalanced"
+                              client:
+                                type: string
+                                description: The SAP client (mandant) identifier (e.g., "100").
+                          sapAuthentication:
+                            type: object
+                            description: Kubernetes secret containing SAP destination credentials.
+                            properties:
+                              type:
+                                type: string
+                                description: The type of SAP authentication
+                              name:
+                                type: string
+                                description: Name of the secret to extract the properties from.
+                              userKey:
+                                type: string
+                                description: The key in the secret which contains the username to connection.
+                              passwordKey:
+                                type: string
+                                description: The key in the secret which contains the password to connection.
+                            oneOf:
+                              - required:
+                                  - type
+                                  - name
+                                  - userKey
+                                  - passwordKey
+                                properties:
+                                  type:
+                                    pattern: "^SapAuthenticationSecret"
+                          hopsworksConnectionDetails:
+                            type: object
+                            properties:
+                              hostUrl:
+                                type: string
+                                description: Hopsworks instance URL
+                                default: "feature-store.example.com"
+                              hostPort:
+                                type: integer
+                                description: Hopsworks instance port
+                                default: 443
+                          hopsworksProjectName:
+                            type: string
+                            description: Hopsworks project name
+                          hopsworksAuthentication:
+                            type: object
+                            description: Authentication configuration for Hopsworks.
+                            properties:
+                              type:
+                                type: string
+                                description: The type of Hopsworks authentication
+                              name:
+                                type: string
+                                description: Name of the K8s secret containing the API key
+                              apiKeyKey:
+                                type: string
+                                description: The key in the secret which holds the API key value
+                              apiKeyEnvVariable:
+                                type: string
+                                description: The env var name the operator will inject the secret value into
+                                default: "HOPSWORKS_API_KEY"
+                            oneOf:
+                              - required:
+                                  - type
+                                  - name
+                                  - apiKeyKey
+                                properties:
+                                  type:
+                                    pattern: "^HopsworksApiKeySecret$"
+                          hopsworksFeatureGroup:
+                            type: object
+                            required:
+                              - name
+                            properties:
+                              name:
+                                type: string
+                                description: Name of the target feature group
+                                example: "my_feature_group"
+                              version:
+                                type: integer
+                                description: Version of the feature group
+                                default: 1
+                                example: 1
+                                minimum: 1
+                          jdbcUrl:
+                            type: string
+                            description: JDBC connection URL (supports postgresql)
+                            example: jdbc:postgresql://host:5432/db
+                          databaseAuthentication:
+                            type: object
+                            description: Represents a Kubernetes secret.
+                            required:
+                              - type
+                              - name
+                              - userKey
+                              - passwordKey
+                            properties:
+                              type:
+                                type: string
+                                pattern: "^DatabaseAuthenticationSecret$"
+                              name:
+                                type: string
+                              userKey:
+                                type: string
+                              passwordKey:
+                                type: string
+                            oneOf:
+                              - required:
+                                  - type
+                                  - name
+                                  - userKey
+                                  - passwordKey
+                                properties:
+                                  type:
+                                    pattern: "^DatabaseAuthenticationSecret$"
+                          sqlStatement:
+                            type: string
+                            description: |
+                              A single PostgreSQL DML statement that reads the event from the CTE
+                              `sink_input` (`sink_input.event`, jsonb). It must be a single statement
+                              (no multiple statements or DDL) and must not begin with its own WITH
+                              clause, since FES prepends the `sink_input` CTE.
+                          # DYNAMIC SINK SUB-SINKS: This is a copy of the primary sink schema above,
+                          # used to define the named routing targets within a Dynamic sink.
+                          # If you add a new sink type or property to the primary sink, you must also
+                          # add it here. Dynamic sinks cannot be nested (blocked at schema level).
+                          sinks:
+                            type: object
+                            description: |
+                              Named sub-sinks that events can be routed to. Keys are user-defined names (e.g. `nakadi-orders`,
+                              `ml-features`). The flow output must be an envelope with a `sink` field (the sub-sink name) and an `event` field (the event data).
+                              The `sink` value must match one of the declared sink names exactly.
+                            minProperties: 1
+                            additionalProperties:
+                              type: object
+                              description: |
+                                A concrete storage sink definition. Allowed types: SqsStandard, SqsFifo, Nakadi, S3, DynamoDb, Redis, Kafka, Sap, Hopsworks, Jdbc.
+                                Dynamic sinks cannot be nested (blocked at schema level).
+                              properties:
+                                type:
+                                  type: string
+                                queueName:
+                                  type: string
+                                queueUrl:
+                                  type: string
+                                messageGroupIdFields:
+                                  type: array
+                                  items:
+                                    type: string
+                                maxBatchSize:
+                                  type: integer
+                                  minimum: 1
+                                eventType:
+                                  type: string
+                                nakadiBaseUri:
+                                  type: string
+                                  format: uri
+                                partitionKeyFields:
+                                  type: array
+                                  items:
+                                    type: string
+                                bucket:
+                                  type: string
+                                key:
+                                  type: object
+                                  description: Defines how FES should derive the s3 key for each event.
+                                  properties:
+                                    type:
+                                      type: string
+                                      enum:
+                                        - GeneratedUuid
+                                        - DatePartitionedUuid
+                                      description: |
+                                        The type of key derivation. Currently two ways are defined:
+
+                                        * `GeneratedUuid` – generates a key from the `keyPrefix` and an autogenerated UUID.
+                                        * `DatePartitionedUuid` – generates a key from the `keyPrefix` and the current
+                                           date/time, using the `partitionPattern`.
+                                    keyPrefix:
+                                      type: string
+                                      description: The prefix of the generated key.
+                                      example: "fes/output/"
+                                    partitionPattern:
+                                      type: string
+                                      description: |
+                                        The template for generating date-partitioned S3 keys.
+                                        This uses standard Java DateTimeFormatter syntax.
+
+                                        CRITICAL ESCAPING RULE:
+                                        Any literal text (like 'dt=', 'year=', or slashes) MUST be enclosed in single quotes.
+
+                                        Because YAML also uses quotes, wrap the entire value in double quotes in your manifest.
+
+                                        Common Examples:
+                                        - Hive Daily (Default): "'dt='yyyy-MM-dd"
+                                            -> dt=2026-07-29
+                                        - Hive Hourly:          "'dt='yyyy-MM-dd-HH"
+                                            -> dt=2026-07-29-11
+                                        - Multi-level Hive:     "'year='yyyy/'month='MM/'day='dd"
+                                            -> year=2026/month=07/day=29
+                                        - Standard Slashes:     "yyyy/MM/dd"
+                                            -> 2026/07/29
+                                      default: "'dt='yyyy-MM-dd"
+                                      example: "'dt='yyyy-MM-dd-HH"
+                                  oneOf:
+                                    - required:
+                                        - type
+                                      properties:
+                                        type:
+                                          pattern: "^GeneratedUuid"
+                                    - required:
+                                        - type
+                                      properties:
+                                        type:
+                                          pattern: "^DatePartitionedUuid"
+                                tableName:
+                                  type: string
+                                kafkaTopicName:
+                                  type: string
+                                kafkaBootstrapServers:
+                                  type: string
+                                redisClusterEnabled:
+                                  type: boolean
+                                redisConnectionUrls:
+                                  type: array
+                                  items:
+                                    type: string
+                                redisAuthentication:
+                                  type: object
+                                  required:
+                                    - type
+                                    - name
+                                    - passwordKey
+                                    - userKey
+                                  properties:
+                                    type:
+                                      type: string
+                                      pattern: "^Redis.*AuthenticationSecret$"
+                                    name:
+                                      type: string
+                                    userKey:
+                                      type: string
+                                    passwordKey:
+                                      type: string
+                                  oneOf:
+                                    - required:
+                                        - type
+                                        - name
+                                        - passwordKey
+                                      properties:
+                                        type:
+                                          pattern: "^RedisLegacyAuthenticationSecret$"
+                                    - required:
+                                        - type
+                                        - name
+                                        - userKey
+                                        - passwordKey
+                                      properties:
+                                        type:
+                                          pattern: "^RedisACLAuthenticationSecret$"
+                                sapFunction:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                    functionName:
+                                      type: string
+                                    inputFieldName:
+                                      type: string
+                                  oneOf:
+                                    - required:
+                                        - type
+                                        - functionName
+                                        - inputFieldName
+                                      properties:
+                                        type:
+                                          pattern: "^SingleHardcodedInputParameter"
+                                sapDestination:
+                                  type: object
+                                  required:
+                                    - destinationName
+                                    - connectionDetails
+                                    - client
+                                  properties:
+                                    destinationName:
+                                      type: string
+                                    connectionDetails:
+                                      type: object
+                                      properties:
+                                        type:
+                                          type: string
+                                        asHost:
+                                          type: string
+                                        sysNr:
+                                          type: string
+                                          pattern: "^[0-9]{2}$"
+                                        r3Name:
+                                          type: string
+                                        msHost:
+                                          type: string
+                                        msServ:
+                                          type: string
+                                        group:
+                                          type: string
+                                      oneOf:
+                                        - required:
+                                            - type
+                                            - asHost
+                                            - sysNr
+                                          properties:
+                                            type:
+                                              pattern: "^Direct"
+                                        - required:
+                                            - type
+                                            - r3Name
+                                            - msHost
+                                            - msServ
+                                            - group
+                                          properties:
+                                            type:
+                                              pattern: "^LoadBalanced"
+                                    client:
+                                      type: string
+                                sapAuthentication:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                    name:
+                                      type: string
+                                    userKey:
+                                      type: string
+                                    passwordKey:
+                                      type: string
+                                  oneOf:
+                                    - required:
+                                        - type
+                                        - name
+                                        - userKey
+                                        - passwordKey
+                                      properties:
+                                        type:
+                                          pattern: "^SapAuthenticationSecret"
+                                hopsworksConnectionDetails:
+                                  type: object
+                                  properties:
+                                    hostUrl:
+                                      type: string
+                                    hostPort:
+                                      type: integer
+                                hopsworksProjectName:
+                                  type: string
+                                hopsworksAuthentication:
+                                  type: object
+                                  properties:
+                                    type:
+                                      type: string
+                                    name:
+                                      type: string
+                                    apiKeyKey:
+                                      type: string
+                                    apiKeyEnvVariable:
+                                      type: string
+                                  oneOf:
+                                    - required:
+                                        - type
+                                        - name
+                                        - apiKeyKey
+                                      properties:
+                                        type:
+                                          pattern: "^HopsworksApiKeySecret$"
+                                hopsworksFeatureGroup:
+                                  type: object
+                                  required:
+                                    - name
+                                  properties:
+                                    name:
+                                      type: string
+                                    version:
+                                      type: integer
+                                jdbcUrl:
+                                  type: string
+                                  description: JDBC connection URL (supports postgresql)
+                                  example: jdbc:postgresql://host:5432/db
+                                databaseAuthentication:
+                                  type: object
+                                  description: Represents a Kubernetes secret.
+                                  required:
+                                    - type
+                                    - name
+                                    - userKey
+                                    - passwordKey
+                                  properties:
+                                    type:
+                                      type: string
+                                      pattern: "^DatabaseAuthenticationSecret$"
+                                    name:
+                                      type: string
+                                    userKey:
+                                      type: string
+                                    passwordKey:
+                                      type: string
+                                  oneOf:
+                                    - required:
+                                        - type
+                                        - name
+                                        - userKey
+                                        - passwordKey
+                                      properties:
+                                        type:
+                                          pattern: "^DatabaseAuthenticationSecret$"
+                                sqlStatement:
+                                  type: string
+                                  description: |
+                                    A single PostgreSQL DML statement that reads the event from the CTE
+                                    `sink_input` (`sink_input.event`, jsonb). It must be a single statement
+                                    (no multiple statements or DDL) and must not begin with its own WITH
+                                    clause, since FES prepends the `sink_input` CTE.
+                              oneOf:
+                                - required:
+                                    - type
+                                    - queueName
+                                  properties:
+                                    type:
+                                      pattern: "^SqsStandard$"
+                                - required:
+                                    - type
+                                    - queueName
+                                  properties:
+                                    type:
+                                      pattern: "^SqsFifo$"
+                                - required:
+                                    - type
+                                  properties:
+                                    type:
+                                      pattern: "^Nakadi$"
+                                - required:
+                                    - type
+                                    - bucket
+                                    - key
+                                  properties:
+                                    type:
+                                      pattern: "^S3"
+                                - required:
+                                    - type
+                                    - tableName
+                                  properties:
+                                    type:
+                                      pattern: "^DynamoDb$"
+                                - required:
+                                    - type
+                                    - redisConnectionUrls
+                                  properties:
+                                    type:
+                                      pattern: "^Redis$"
+                                - required:
+                                    - type
+                                    - kafkaTopicName
+                                    - kafkaBootstrapServers
+                                  properties:
+                                    type:
+                                      pattern: "^Kafka$"
+                                - required:
+                                    - type
+                                    - sapDestination
+                                    - sapFunction
+                                    - sapAuthentication
+                                  properties:
+                                    type:
+                                      pattern: "^Sap$"
+                                - required:
+                                    - type
+                                    - hopsworksConnectionDetails
+                                    - hopsworksFeatureGroup
+                                    - hopsworksProjectName
+                                    - hopsworksAuthentication
+                                  properties:
+                                    type:
+                                      pattern: "^Hopsworks$"
+                                - required:
+                                    - type
+                                    - jdbcUrl
+                                    - databaseAuthentication
+                                    - sqlStatement
+                                  properties:
+                                    type:
+                                      pattern: "^Jdbc$"
+                        oneOf:
+                          - required:
+                              - type
+                              - queueName
+                            properties:
+                              type:
+                                pattern: "^SqsStandard$"
+                          - required:
+                              - type
+                              - queueName
+                            properties:
+                              type:
+                                pattern: "^SqsFifo$"
+                          - required:
+                              - type
+                            properties:
+                              type:
+                                pattern: "^Nakadi$"
+                          - required:
+                              - type
+                              - bucket
+                              - key
+                            properties:
+                              type:
+                                pattern: "^S3"
+                          - required:
+                              - type
+                              - tableName
+                            properties:
+                              type:
+                                pattern: "^DynamoDb$"
+                          - required:
+                              - type
+                              - redisConnectionUrls
+                            properties:
+                              type:
+                                pattern: "^Redis$"
+                          - required:
+                              - type
+                              - kafkaTopicName
+                              - kafkaBootstrapServers
+                            properties:
+                              type:
+                                pattern: "^Kafka$"
+                          - required:
+                              - type
+                              - sapDestination
+                              - sapFunction
+                              - sapAuthentication
+                            properties:
+                              type:
+                                pattern: "^Sap$"
+                          - required:
+                              - type
+                              - hopsworksConnectionDetails
+                              - hopsworksFeatureGroup
+                              - hopsworksProjectName
+                              - hopsworksAuthentication
+                            properties:
+                              type:
+                                pattern: "^Hopsworks$"
+                          - required:
+                              - type
+                              - sinks
+                            properties:
+                              type:
+                                pattern: "^Dynamic$"
+                          - required:
+                              - type
+                              - jdbcUrl
+                              - databaseAuthentication
+                              - sqlStatement
+                            properties:
+                              type:
+                                pattern: "^Jdbc$"
+                      recovery:
+                        type: object
+                        description: This section configures recovery strategy for publishing errors.
+                        properties:
+                          type:
+                            type: string
+                          # RECOVERY SINK (v1): A subset copy of the sink schema used only for dead letter
+                          # queues (DLQ). Not every sink type is valid here — only sinks that can handle
+                          # dynamic, pre-serialised payloads are permitted. See the oneOf block below for
+                          # the exact allowed types. If you add a new sink type that should support DLQ,
+                          # add it to the oneOf below too.
+                          sink:
+                            type: object
+                            description: The dead letter sink.
+                            properties:
+                              type:
+                                type: string
+                              queueName:
+                                type: string
+                              queueUrl:
+                                type: string
+                              messageGroupIdFields:
+                                type: array
+                                description: |
+                                  The fields in the sink event to be used by FES to construct an SQS MessageGroupId.
+                                  If FES can locate non-null values for these fields, it will consistently construct MessageGroupId.
+                                  If set incorrectly or null values are found, FES will not attempt to construct MessageGroupId.
+                                  Example: ["user_id", "order.order_id"]
+                                items:
+                                  type: string
+                              maxBatchSize:
+                                type: integer
+                                minimum: 1
+                              eventType:
+                                type: string
+                                description: The nakadi event type.
+                              nakadiBaseUri:
+                                type: string
+                                description: The Nakadi base URI is defaulted per cluster environment. This property can be used to override it.
+                                format: uri
+                                example: https://nakadi.example.com
+                              partitionKeyFields:
+                                type: array
+                                description: |
+                                  The fields in the payload to be used by FES to partition the Events prior to publishing.
+                                  Builders should define the same fields here as in the event type definition.
+                                  If FES can locate non-null values for these fields, it will consistently partition events for parallel publishing.
+                                  The declared fields should consistently identify an entity, such that logical event ordering can be preserved.
+                                  If set incorrectly or null values are found, FES will not attempt partitioning and will publish in sequential batches.
+                                  Example: ["user_id", "order.order_id"]
+                                items:
+                                  type: string
+                              bucket:
+                                type: string
+                                description: The name of the S3 bucket.
+                              key:
+                                type: object
+                                description: Defines how FES should derive the s3 key for each event.
+                                properties:
+                                  type:
+                                    type: string
+                                    enum:
+                                      - GeneratedUuid
+                                      - DatePartitionedUuid
+                                    description: |
+                                      The type of key derivation. Currently two ways are defined:
+
+                                      * `GeneratedUuid` – generates a key from the `keyPrefix` and an autogenerated UUID.
+                                      * `DatePartitionedUuid` – generates a key from the `keyPrefix` and the current
+                                         date/time, using the `partitionPattern`.
+                                  keyPrefix:
+                                    type: string
+                                    description: The prefix of the generated key.
+                                    example: "fes/output/"
+                                  partitionPattern:
+                                    type: string
+                                    description: |
+                                      The template for generating date-partitioned S3 keys.
+                                      This uses standard Java DateTimeFormatter syntax.
+
+                                      CRITICAL ESCAPING RULE:
+                                      Any literal text (like 'dt=', 'year=', or slashes) MUST be enclosed in single quotes.
+
+                                      Because YAML also uses quotes, wrap the entire value in double quotes in your manifest.
+
+                                      Common Examples:
+                                      - Hive Daily (Default): "'dt='yyyy-MM-dd"
+                                          -> dt=2026-07-29
+                                      - Hive Hourly:          "'dt='yyyy-MM-dd-HH"
+                                          -> dt=2026-07-29-11
+                                      - Multi-level Hive:     "'year='yyyy/'month='MM/'day='dd"
+                                          -> year=2026/month=07/day=29
+                                      - Standard Slashes:     "yyyy/MM/dd"
+                                          -> 2026/07/29
+                                    default: "'dt='yyyy-MM-dd"
+                                    example: "'dt='yyyy-MM-dd-HH"
+                                oneOf:
+                                  - required:
+                                      - type
+                                    properties:
+                                      type:
+                                        pattern: "^GeneratedUuid"
+                                  - required:
+                                      - type
+                                    properties:
+                                      type:
+                                        pattern: "^DatePartitionedUuid"
+                              tableName:
+                                type: string
+                              jdbcUrl:
+                                type: string
+                                description: JDBC url of the database to connect to.
+                                example: jdbc:postgresql://host:port/database?sslmode=require
+                              databaseAuthentication:
+                                type: object
+                                description: Represents a Kubernetes secret.
+                                required:
+                                  - type
+                                  - name
+                                  - userKey
+                                  - passwordKey
+                                properties:
+                                  type:
+                                    type: string
+                                    pattern: "^DatabaseAuthenticationSecret$"
+                                  name:
+                                    type: string
+                                    description: |
+                                      Name of the secret to extract the username and password from.
+                                  userKey:
+                                    type: string
+                                    description: |
+                                      The key in the secret which contains the username to be used for logical replication.
+                                  passwordKey:
+                                    type: string
+                                    description: |
+                                      The key in the secret which contains the password to be used for logical replication.
+                                oneOf:
+                                  - required:
+                                      - type
+                                      - name
+                                      - userKey
+                                      - passwordKey
+                                    properties:
+                                      type:
+                                        pattern: "^DatabaseAuthenticationSecret$"
+                              sqlStatement:
+                                type: string
+                                description: |
+                                  A single PostgreSQL DML statement that writes the dead-lettered event,
+                                  read from the CTE `sink_input` (`sink_input.event`, jsonb). In this
+                                  recovery position `sink_input.event` is the unchanged source event
+                                  (before any flow transformation), not the transformed event the primary
+                                  sink receives.
+                            oneOf:
+                              - required:
+                                  - type
+                                  - queueName
+                                properties:
+                                  type:
+                                    pattern: "^SqsStandard$"
+                              - required:
+                                  - type
+                                  - queueName
+                                properties:
+                                  type:
+                                    pattern: "^SqsFifo$"
+                              - required:
+                                  - type
+                                properties:
+                                  type:
+                                    pattern: "^Nakadi$"
+                              - required:
+                                  - type
+                                  - bucket
+                                  - key
+                                properties:
+                                  type:
+                                    pattern: "^S3"
+                              - required:
+                                  - type
+                                  - tableName
+                                properties:
+                                  type:
+                                    pattern: "^DynamoDb$"
+                              - required:
+                                  - type
+                                  - jdbcUrl
+                                  - databaseAuthentication
+                                  - sqlStatement
+                                properties:
+                                  type:
+                                    pattern: "^Jdbc$"
+                        oneOf:
+                          - required:
+                              - type
+                            properties:
+                              type:
+                                pattern: "^None"
+                          - required:
+                              - type
+                            properties:
+                              type:
+                                pattern: "^Ignore"
+                          - required:
+                              - type
+                              - sink
+                            properties:
+                              type:
+                                pattern: "^DeadLetter"
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true
